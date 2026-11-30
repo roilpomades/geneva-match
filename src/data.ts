@@ -347,40 +347,61 @@ export function compactResult(status: string): string {
   return status.replace('1/2', '½').trim() || '—'
 }
 
-/** Fallback snapshot when Lichess is unreachable (Game 1 drawn). */
+/**
+ * Known classical results used when Lichess is unreachable.
+ * Keep in sync with the match; schedule dates still drive the next countdown.
+ */
+const FALLBACK_RESULTS: Record<number, string> = {
+  1: '½-½',
+  2: '½-½',
+  3: '½-½',
+  4: '½-½',
+  5: '1-0', // Sindarov (white) beat Gukesh
+}
+
+/** Fallback snapshot when Lichess is unreachable. */
 export function fallbackMatchState(error?: string): MatchState {
+  const now = Date.now()
+  let gukesh = 0
+  let sindarov = 0
+
   const games: GameResult[] = SCHEDULE.filter((e) => e.kind === 'game').map((e) => {
     const n = e.gameNumber!
     const white = whiteForGame(n)
     const startsAt = e.startsAtIso ? Date.parse(e.startsAtIso) : Date.parse(`${e.date}T15:00:00+01:00`)
-    if (n === 1) {
-      return {
-        gameNumber: 1,
-        startsAt,
-        finished: true,
-        white,
-        black: blackForGame(1),
-        status: '½-½',
-        moves: 38,
+    const known = FALLBACK_RESULTS[n]
+    // Treat past scheduled games as finished once their start window has clearly passed,
+    // so the UI never stays stuck on an old countdown after a network failure.
+    const pastWindow = now > startsAt + 8 * 60 * 60 * 1000
+    const finished = Boolean(known) || pastWindow
+    const status = known ?? (finished ? '½-½' : '*')
+
+    if (finished) {
+      const pts = parsePointsFromStatus(status, white)
+      if (pts) {
+        gukesh += pts.gukesh
+        sindarov += pts.sindarov
       }
     }
+
     return {
       gameNumber: n,
       startsAt,
-      finished: false,
+      finished,
       white,
       black: blackForGame(n),
-      status: '*',
+      status,
+      live: !finished && now >= startsAt && now < startsAt + 7 * 60 * 60 * 1000,
     }
   })
 
   return {
     source: 'fallback',
     fetchedAt: Date.now(),
-    gukesh: 0.5,
-    sindarov: 0.5,
+    gukesh,
+    sindarov,
     games,
-    phase: derivePhase(games),
+    phase: derivePhase(games, now),
     error,
   }
 }

@@ -11,6 +11,7 @@ import {
   type MatchState,
   type PlayerId,
 } from './data'
+import { parseBroadcastPgn } from './pgn'
 
 interface LichessRoundMeta {
   id: string
@@ -41,20 +42,24 @@ interface LichessRoundResponse {
   games: LichessGame[]
 }
 
-const UA = 'geneva-match-dashboard (cursor-cloud-agent; chess-wcc-2026)'
 const STARTING_FEN_PREFIX = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR'
 
 async function fetchJson<T>(url: string): Promise<T> {
   const res = await fetch(url, {
-    headers: {
-      Accept: 'application/json',
-      'User-Agent': UA,
-    },
+    headers: { Accept: 'application/json' },
+    cache: 'no-store',
   })
-  if (!res.ok) {
-    throw new Error(`Lichess ${res.status}: ${url}`)
-  }
+  if (!res.ok) throw new Error(`Lichess ${res.status}: ${url}`)
   return res.json() as Promise<T>
+}
+
+async function fetchText(url: string): Promise<string> {
+  const res = await fetch(url, {
+    headers: { Accept: 'application/x-chess-pgn, text/plain, */*' },
+    cache: 'no-store',
+  })
+  if (!res.ok) throw new Error(`Lichess ${res.status}: ${url}`)
+  return res.text()
 }
 
 function gameNumberFromRound(round: LichessRoundMeta): number | null {
@@ -84,24 +89,32 @@ function isLiveGame(
   finished: boolean,
   startsAt: number,
   now: number,
+  status: string,
 ): boolean {
   if (finished) return false
   if (meta?.ongoing) return true
-  const status = game?.status ?? '*'
   if (status !== '*' && status !== '') return false
   const fen = game?.fen ?? ''
-  const hasMoves = Boolean(game?.lastMove) || (fen && !fen.startsWith(STARTING_FEN_PREFIX))
-  // Live if moves already played, or clock window after official start (with 2h grace before end-of-day).
+  const hasMoves = Boolean(game?.lastMove) || (fen.length > 0 && !fen.startsWith(STARTING_FEN_PREFIX))
   if (hasMoves) return true
+  // Official start window (classical games rarely exceed ~7h)
   if (now >= startsAt && now < startsAt + 7 * 60 * 60 * 1000) return true
   return false
 }
 
-export async function loadMatchState(): Promise<MatchState> {
+export interface LiveEvalHint {
+  pawns?: number
+}
+
+export async function loadMatchState(): Promise<MatchState & { liveEvalHint?: LiveEvalHint }> {
   try {
-    const tour = await fetchJson<LichessTourResponse>(
-      `https://lichess.org/api/broadcast/${LICHESS_TOUR_ID}`,
-    )
+    const [tour, pgnText] = await Promise.all([
+      fetchJson<LichessTourResponse>(`https://lichess.org/api/broadcast/${LICHESS_TOUR_ID}`),
+      fetchText(`https://lichess.org/api/broadcast/${LICHESS_TOUR_ID}.pgn`).catch(() => ''),
+    ])
+
+    const pgnGames = pgnText ? parseBroadcastPgn(pgnText) : []
+    const pgnByRound = new Map(pgnGames.map((g) => [g.round, g]))
 
     const roundByGame = new Map<number, LichessRoundMeta>()
     for (const round of tour.rounds ?? []) {
@@ -110,14 +123,17 @@ export async function loadMatchState(): Promise<MatchState> {
     }
 
     const now = Date.now()
+
+    // Fetch details for unfinished / ongoing / recently started rounds only.
+    // Finished results come from tour flags + PGN (avoids failing the whole load).
     const roundsToFetch = [...roundByGame.entries()].filter(([, r]) => {
-      if (r.finished || r.ongoing) return true
+      if (r.ongoing) return true
+      if (r.finished) return false
       const start = r.startsAt ?? 0
-      // Current / imminent / recently started unfinished rounds
-      return start > 0 && start <= now + 6 * 60 * 60 * 1000
+      return start > 0 && start <= now + 8 * 60 * 60 * 1000
     })
 
-    const roundDetails = await Promise.all(
+    const settled = await Promise.allSettled(
       roundsToFetch.map(async ([, round]) => {
         const detail = await fetchJson<LichessRoundResponse>(
           `https://lichess.org/api/broadcast/-/-/${round.id}`,
@@ -126,22 +142,40 @@ export async function loadMatchState(): Promise<MatchState> {
       }),
     )
 
-    const detailById = new Map(roundDetails.map((d) => [d.round.id, d]))
+    const detailById = new Map<string, LichessRoundResponse>()
+    for (const s of settled) {
+      if (s.status === 'fulfilled') detailById.set(s.value.round.id, s.value)
+    }
 
     let gukesh = 0
     let sindarov = 0
     const games: GameResult[] = []
+    let liveEvalHint: LiveEvalHint | undefined
 
     for (let n = 1; n <= 14; n++) {
       const meta = roundByGame.get(n)
       const detail = meta ? detailById.get(meta.id) : undefined
       const game = detail?.games?.[0]
-      const white = game ? detectWhite(game, whiteForGame(n)) : whiteForGame(n)
+      const pgn = pgnByRound.get(n)
+
+      const white = game
+        ? detectWhite(game, whiteForGame(n))
+        : (pgn?.white ?? whiteForGame(n))
       const startsAt = meta?.startsAt ?? scheduleStart(n)
-      const finished = Boolean(meta?.finished)
-      const status = finished ? (game?.status ?? '½-½') : (game?.status ?? '*')
+
+      const pgnFinished = Boolean(pgn && pgn.result !== '*' && pgn.result !== '')
+      const finished = Boolean(meta?.finished) || pgnFinished
+
+      let status = '*'
+      if (finished) {
+        status = pgn?.result || game?.status || '½-½'
+      } else if (game?.status) {
+        status = game.status
+      }
+
       const fen = game?.fen
-      const live = isLiveGame(meta, game, finished, startsAt, now)
+      const moves = movesFromFen(fen) ?? pgn?.moveCount
+      const live = isLiveGame(meta, game, finished, startsAt, now, status)
 
       if (finished) {
         const pts = parsePointsFromStatus(status, white)
@@ -151,6 +185,10 @@ export async function loadMatchState(): Promise<MatchState> {
         }
       }
 
+      if (live && pgn?.lastEvalPawns != null) {
+        liveEvalHint = { pawns: pgn.lastEvalPawns }
+      }
+
       games.push({
         gameNumber: n,
         startsAt,
@@ -158,7 +196,7 @@ export async function loadMatchState(): Promise<MatchState> {
         white,
         black: blackForGame(n),
         status,
-        moves: movesFromFen(fen),
+        moves,
         roundId: meta?.id,
         fen,
         live,
@@ -172,6 +210,7 @@ export async function loadMatchState(): Promise<MatchState> {
       sindarov,
       games,
       phase: derivePhase(games, now),
+      liveEvalHint,
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Сеть недоступна'

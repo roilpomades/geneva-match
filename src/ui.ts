@@ -79,26 +79,44 @@ function renderPhasePanel(state: MatchState, extras: UiExtras): string {
     const moves = phase.moves != null ? `${phase.moves} ходов` : 'партия началась'
     let evalBlock = ''
     if (extras.evalLoading) {
-      evalBlock = `<p class="eval-meta">Считаем оценку Lichess…</p>`
+      evalBlock = `
+        <div class="eval-block is-loading">
+          <div class="thermo" aria-hidden="true">
+            <div class="thermo-track"><div class="thermo-fill" style="height:50%"></div></div>
+          </div>
+          <p class="eval-meta">Считаем оценку…</p>
+        </div>`
     } else if (extras.positionEval) {
       const formatted = formatEvalForPlayers(
         extras.positionEval,
         PLAYERS[white].name,
         PLAYERS[black].name,
       )
-      const depth = extras.positionEval.depth
-        ? ` · глубина ${extras.positionEval.depth}`
-        : ''
+      const src =
+        extras.positionEval.source === 'stockfish'
+          ? 'Stockfish'
+          : extras.positionEval.source === 'pgn'
+            ? 'трансляция Lichess'
+            : 'Lichess cloud'
+      const depth = extras.positionEval.depth ? ` · depth ${extras.positionEval.depth}` : ''
+      const fillPct = (formatted.bar * 100).toFixed(1)
       evalBlock = `
         <div class="eval-block">
-          <div class="eval-bar" aria-hidden="true">
-            <div class="eval-fill" style="width:${(formatted.bar * 100).toFixed(1)}%"></div>
+          <div class="thermo" role="img" aria-label="${escapeHtml(formatted.text)}">
+            <span class="thermo-cap white-cap">W</span>
+            <div class="thermo-track">
+              <div class="thermo-fill" style="height:${fillPct}%"></div>
+            </div>
+            <span class="thermo-cap black-cap">B</span>
+            <span class="thermo-score">${escapeHtml(formatted.label)}</span>
           </div>
-          <p class="eval-label">${escapeHtml(formatted.label)}</p>
-          <p class="eval-meta">Cloud eval Lichess${escapeHtml(depth)}</p>
+          <div class="eval-copy">
+            <p class="eval-label">${escapeHtml(formatted.text)}</p>
+            <p class="eval-meta">${escapeHtml(src)}${escapeHtml(depth)}</p>
+          </div>
         </div>`
     } else {
-      evalBlock = `<p class="eval-meta">Оценка позиции пока недоступна</p>`
+      evalBlock = `<p class="eval-meta">Оценка позиции пока недоступна — обновляем…</p>`
     }
 
     return `
@@ -298,7 +316,7 @@ export function renderApp(root: HTMLElement, state: MatchState, extras: UiExtras
   const status = matchStatusLabel(state)
   const sourceNote =
     state.source === 'lichess'
-      ? 'Данные Lichess · обновите страницу для свежих результатов'
+      ? 'Данные Lichess · автообновление каждые ~45 с'
       : `Офлайн-срез${state.error ? `: ${state.error}` : ''}`
 
   root.innerHTML = `
@@ -357,7 +375,7 @@ export function renderApp(root: HTMLElement, state: MatchState, extras: UiExtras
       </section>
 
       <footer class="footer">
-        <p>Время — MSK. Трансляция и оценка — Lichess. Коэффициенты на партию: Elo-модель; победитель матча — снимок bet365/Kalshi.</p>
+        <p>Время — MSK. Трансляция — Lichess; оценка позиции — Stockfish / Lichess. Коэффициенты на партию: Elo-модель; победитель матча — снимок bet365/Kalshi.</p>
       </footer>
     </div>
   `
@@ -384,17 +402,25 @@ export function renderLoading(root: HTMLElement): void {
   `
 }
 
-export function startCountdownTicker(root: HTMLElement): () => void {
+export function startCountdownTicker(
+  root: HTMLElement,
+  onZero?: () => void,
+): () => void {
   const el = root.querySelector<HTMLElement>('#countdown-clock')
   if (!el) return () => {}
   const startsAt = Number(el.dataset.startsAt)
   if (!Number.isFinite(startsAt)) return () => {}
 
+  let firedZero = false
   const tick = () => {
     const left = startsAt - Date.now()
     el.textContent = formatCountdown(left)
     if (left <= 0) {
       el.textContent = '00:00:00'
+      if (!firedZero) {
+        firedZero = true
+        onZero?.()
+      }
     }
   }
   tick()

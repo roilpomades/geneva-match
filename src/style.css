@@ -169,27 +169,68 @@ body {
 }
 
 .eval-block {
-  margin-top: 0.85rem;
+  margin-top: 0.95rem;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
 }
 
-.eval-bar {
-  height: 0.55rem;
+.eval-block.is-loading {
+  opacity: 0.7;
+}
+
+.thermo {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.thermo-track {
+  width: 1.15rem;
+  height: 7.5rem;
   border-radius: 999px;
-  background: linear-gradient(90deg, #1a1f1c 0%, #1a1f1c 50%, #e8e2d4 50%, #e8e2d4 100%);
+  background: #111513;
+  border: 1px solid rgba(232, 226, 212, 0.28);
   overflow: hidden;
-  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
 }
 
-.eval-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #d8d2c4, #f2eee4);
-  transition: width 0.4s ease;
+.thermo-fill {
+  width: 100%;
+  background: linear-gradient(180deg, #f4efe3 0%, #d8d2c4 100%);
+  transition: height 0.45s ease;
+  min-height: 2px;
+}
+
+.thermo-cap {
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ivory-dim);
+}
+
+.thermo-score {
+  margin-top: 0.15rem;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.95rem;
+  color: var(--gold);
+}
+
+.eval-copy {
+  min-width: 0;
 }
 
 .eval-label {
-  margin: 0.45rem 0 0;
+  margin: 0;
   font-weight: 600;
-  font-size: 0.95rem;
+  font-size: 0.98rem;
 }
 
 .eval-meta {
